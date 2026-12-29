@@ -72,27 +72,32 @@ def _ry_from_alpha(alpha, center_px, calib_p2):
 
 def build_gt_boxes3d(target, img_size, cls_mean_size):
     """Build evaluator-format GT boxes [G, 7] = [x, y, z, h, w, l, ry]."""
-    labels = target['labels'].detach().cpu().long()
+    # Keep labels on the target device: every tensor below is moved to this
+    # device explicitly, so nothing mixes CPU/CUDA.  (Moving labels to CPU
+    # first and then taking device from them was a bug: the other tensors
+    # stay on CUDA and the multiplication fails.)
+    labels = target['labels'].detach().long()
     if labels.numel() == 0:
         return np.zeros((0, 7), dtype=np.float32)
 
     device = labels.device
     img_size = img_size.detach().to(device=device, dtype=torch.float32).reshape(1, 2)
     cls_mean_size = cls_mean_size.detach().to(device=device, dtype=torch.float32)
+    calib = target['calibs'].detach().to(device=device, dtype=torch.float32)
 
-    center_px = target['boxes_3d'][:, 0:2].float() * img_size
+    center_px = target['boxes_3d'].detach().to(device=device, dtype=torch.float32)[:, 0:2] * img_size
     depth = target['depth'].detach().to(device=device, dtype=torch.float32).reshape(-1)
-    dims = target['size_3d'].float() + cls_mean_size[labels]
+    dims = target['size_3d'].detach().to(device=device, dtype=torch.float32) + cls_mean_size[labels]
     dims = dims.clamp(min=0.05)
 
-    centers = _backproject_centers(center_px, depth, target['calibs'].float())
+    centers = _backproject_centers(center_px, depth, calib)
     centers[:, 1] = centers[:, 1] + dims[:, 0] * 0.5  # center -> bottom center
 
     alpha = _alpha_from_bin_res(
         target['heading_bin'].detach().to(device=device),
         target['heading_res'].detach().to(device=device, dtype=torch.float32),
     )
-    ry = _ry_from_alpha(alpha, center_px, target['calibs'].float())
+    ry = _ry_from_alpha(alpha, center_px, calib)
 
     boxes = torch.cat([centers, dims, ry.unsqueeze(1)], dim=1)
     return boxes.detach().cpu().numpy().astype(np.float32)
@@ -103,6 +108,7 @@ def build_pred_boxes3d(outputs_one_image, img_size, calib_p2, cls_mean_size):
     device = outputs_one_image['pred_boxes'].device
     img_size = img_size.detach().to(device=device, dtype=torch.float32).reshape(1, 2)
     cls_mean_size = cls_mean_size.detach().to(device=device, dtype=torch.float32)
+    calib_p2 = calib_p2.detach().to(device=device, dtype=torch.float32)
 
     with torch.no_grad():
         pred_boxes = outputs_one_image['pred_boxes'].detach().float()
@@ -119,11 +125,11 @@ def build_pred_boxes3d(outputs_one_image, img_size, calib_p2, cls_mean_size):
     center_px = pred_boxes[:, 0:2] * img_size
     depth = pred_depth[:, 0].clamp(min=0.1)
 
-    centers = _backproject_centers(center_px, depth, calib_p2.float())
+    centers = _backproject_centers(center_px, depth, calib_p2)
     centers[:, 1] = centers[:, 1] + dims[:, 0] * 0.5  # center -> bottom center
 
     alpha = _alpha_from_pred_angle(pred_angle)
-    ry = _ry_from_alpha(alpha, center_px, calib_p2.float())
+    ry = _ry_from_alpha(alpha, center_px, calib_p2)
 
     boxes = torch.cat([centers, dims, ry.unsqueeze(1)], dim=1)
     return boxes.detach().cpu().numpy().astype(np.float32)
