@@ -105,7 +105,7 @@ model:
 optimizer:
   type: 'adamw'
   # lr: 0.0002
-  lr: 5e-5
+  lr: 0.00005 
   weight_decay: 0.0001
 
 
