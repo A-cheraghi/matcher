@@ -65,7 +65,7 @@ class Trainer(object):
     def train(self):
         start_epoch = self.epoch
 
-        progress_bar = tqdm.tqdm(total=len(self.train_loader), leave=(self.epoch+1 == self.cfg['max_epoch']), desc='iters')
+        progress_bar = tqdm.tqdm(range(start_epoch, self.cfg['max_epoch']), dynamic_ncols=True, leave=True, desc='epochs')
         best_result = self.best_result
         best_epoch = self.best_epoch
         for epoch in range(start_epoch, self.cfg['max_epoch']):
@@ -118,7 +118,10 @@ class Trainer(object):
         self.model.train()
         print(">>>>>>> Epoch:", str(epoch) + ":")
 
-        progress_bar = tqdm.tqdm(total=len(self.train_loader), leave=(self.epoch+1 == self.cfg['max_epoch']), desc='iters')
+        # Per-iteration progress bar disabled: it floods the console/log
+        # file (one update per batch).  Progress is reported once per epoch
+        # after the loop instead; the every-30-batches loss print remains.
+        progress_bar = tqdm.tqdm(total=len(self.train_loader), leave=(self.epoch+1 == self.cfg['max_epoch']), desc='iters', disable=True)
         for batch_idx, (inputs, calibs, targets, info) in enumerate(self.train_loader):
             inputs = inputs.to(self.device)
             calibs = calibs.to(self.device)
@@ -171,6 +174,8 @@ class Trainer(object):
 
             progress_bar.update()
         progress_bar.close()
+        if self.logger is not None:
+            self.logger.info(">>>>>>> Epoch {} finished.".format(epoch))
 
     def prepare_targets(self, targets, batch_size):
         targets_list = []
