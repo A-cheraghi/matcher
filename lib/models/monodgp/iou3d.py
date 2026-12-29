@@ -88,16 +88,18 @@ def build_gt_boxes3d(target, img_size, cls_mean_size):
     center_px = target['boxes_3d'].detach().to(device=device, dtype=torch.float32)[:, 0:2] * img_size
     depth = target['depth'].detach().to(device=device, dtype=torch.float32).reshape(-1)
     dims = target['size_3d'].detach().to(device=device, dtype=torch.float32) + cls_mean_size[labels]
-    dims = dims.clamp(min=0.05)
+    dims = dims.clamp(min=0.05).reshape(-1, 3)
 
     centers = _backproject_centers(center_px, depth, calib)
     centers[:, 1] = centers[:, 1] + dims[:, 0] * 0.5  # center -> bottom center
 
+    # NOTE: the dataset stores heading_bin/heading_res with shape [G, 1];
+    # flatten them, otherwise alpha broadcasts into a [G, G] matrix.
     alpha = _alpha_from_bin_res(
-        target['heading_bin'].detach().to(device=device),
-        target['heading_res'].detach().to(device=device, dtype=torch.float32),
+        target['heading_bin'].detach().to(device=device).reshape(-1),
+        target['heading_res'].detach().to(device=device, dtype=torch.float32).reshape(-1),
     )
-    ry = _ry_from_alpha(alpha, center_px, calib)
+    ry = _ry_from_alpha(alpha, center_px, calib).reshape(-1)
 
     boxes = torch.cat([centers, dims, ry.unsqueeze(1)], dim=1)
     return boxes.detach().cpu().numpy().astype(np.float32)
