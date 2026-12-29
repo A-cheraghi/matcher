@@ -77,7 +77,10 @@ class Tester(object):
         self.model.eval()
 
         results = {}
-        progress_bar = tqdm.tqdm(total=len(self.dataloader), leave=True, desc='Evaluation Progress')
+        # Per-batch bar disabled (same reason as in training): it floods
+        # log files with one update per batch.  The useful evaluation
+        # output is the official AP table printed by dataset.eval().
+        progress_bar = tqdm.tqdm(total=len(self.dataloader), leave=True, desc='Evaluation Progress', disable=True)
         model_infer_time = 0
         for batch_idx, (inputs, calibs, targets, info) in enumerate(self.dataloader):
             # load evaluation data and move data to GPU.

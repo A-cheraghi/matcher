@@ -142,7 +142,7 @@ tester:
   # 'single': fixed nms_iou_threshold. 'sweep': try every threshold in
   # nms_sweep_thresholds and keep the best-AP one (best-checkpoint saving
   # follows that best AP). 'off': no NMS (original behaviour).
-  nms_mode: sweep
+  nms_mode: single
   nms_iou_threshold: 0.5
   nms_sweep_thresholds: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
   topk: 50
