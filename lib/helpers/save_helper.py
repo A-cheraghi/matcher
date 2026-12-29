@@ -31,7 +31,14 @@ def save_checkpoint(state, filename):
 def load_checkpoint(model, optimizer, filename, map_location, logger=None):
     if os.path.isfile(filename):
         logger.info("==> Loading from checkpoint '{}'".format(filename))
-        checkpoint = torch.load(filename, map_location)
+        # PyTorch >= 2.6 defaults to weights_only=True, which rejects our
+        # checkpoints (they contain numpy scalars, e.g. the saved AP value).
+        # These are the user's own trusted checkpoints, so load them fully.
+        # The fallback keeps very old torch versions (< 1.13) working.
+        try:
+            checkpoint = torch.load(filename, map_location, weights_only=False)
+        except TypeError:
+            checkpoint = torch.load(filename, map_location)
         epoch = checkpoint.get('epoch', -1)
         best_result = checkpoint.get('best_result', 0.0)
         best_epoch = checkpoint.get('best_epoch', 0.0)
