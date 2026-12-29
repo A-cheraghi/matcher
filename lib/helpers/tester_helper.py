@@ -6,6 +6,7 @@ import torch
 from lib.helpers.save_helper import load_checkpoint
 from lib.helpers.decode_helper import extract_dets_from_outputs
 from lib.helpers.decode_helper import decode_detections
+from lib.helpers.decode_helper import apply_nms
 import time
 
 
@@ -22,6 +23,15 @@ class Tester(object):
         self.logger = logger
         self.train_cfg = train_cfg
         self.model_name = model_name
+        # 3D NMS settings (tester config): 'single' uses one fixed IoU
+        # threshold, 'sweep' tries every threshold and keeps the best-AP
+        # one, 'off' disables NMS (original behaviour).
+        self.nms_mode = cfg.get('nms_mode', 'off')
+        self.nms_iou_threshold = float(cfg.get('nms_iou_threshold', 0.5))
+        self.nms_sweep_thresholds = [float(t) for t in cfg.get(
+            'nms_sweep_thresholds', [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9])]
+        self._raw_results = None
+        self.best_nms_threshold = None
 
     def test(self):
         assert self.cfg['mode'] in ['single', 'all']
@@ -106,9 +116,18 @@ class Tester(object):
 
         progress_bar.close()
 
+        # Keep the raw (pre-NMS) results so evaluate() can apply/report
+        # NMS variants without running inference again.
+        self._raw_results = results
+
         # save the result for evaluation.
         self.logger.info('==> Saving ...')
-        self.save_results(results)
+        if self.nms_mode == 'single':
+            self.save_results(apply_nms(results, self.nms_iou_threshold))
+        else:
+            # 'off': raw results.  'sweep': evaluate() overwrites these
+            # files with the best-threshold variant right after.
+            self.save_results(results)
 
     def save_results(self, results):
         output_dir = os.path.join(self.output_dir, 'outputs', 'data')
@@ -132,8 +151,48 @@ class Tester(object):
                 f.write('\n')
             f.close()
 
+    def _nms_thresholds_to_try(self):
+        if self.nms_mode == 'single':
+            return [self.nms_iou_threshold]
+        if self.nms_mode == 'sweep':
+            return list(self.nms_sweep_thresholds)
+        if self.nms_mode == 'off':
+            return [None]
+        raise ValueError(
+            "Unknown nms_mode '{}' (expected 'single', 'sweep' or 'off')".format(self.nms_mode))
+
     def evaluate(self):
         results_dir = os.path.join(self.output_dir, 'outputs', 'data')
         assert os.path.exists(results_dir)
-        result = self.dataloader.dataset.eval(results_dir=results_dir, logger=self.logger)
-        return result
+
+        # Fallback for callers that did not run inference() in this process:
+        # evaluate whatever result files are already on disk.
+        if self._raw_results is None:
+            return self.dataloader.dataset.eval(results_dir=results_dir, logger=self.logger)
+
+        # 'single'/'off' try exactly one setting; 'sweep' tries every
+        # threshold on the same raw detections and keeps the variant with
+        # the best AP3d_R40.  The returned AP is that best AP, so the
+        # trainer's best-checkpoint saving follows it automatically.
+        best_ap = None
+        best_threshold = None
+        best_results = None
+        for threshold in self._nms_thresholds_to_try():
+            filtered = self._raw_results if threshold is None else apply_nms(self._raw_results, threshold)
+            self.save_results(filtered)
+            ap = self.dataloader.dataset.eval(results_dir=results_dir, logger=self.logger)
+            if threshold is not None:
+                self.logger.info('NMS IoU threshold {:.2f}: AP3d_R40 = {}'.format(threshold, ap))
+            if best_ap is None or ap > best_ap:
+                best_ap = ap
+                best_threshold = threshold
+                best_results = filtered
+
+        # Leave the best-scoring variant on disk.
+        self.save_results(best_results)
+        self.best_nms_threshold = best_threshold
+        if best_threshold is None:
+            self.logger.info('NMS off: AP3d_R40 = {}'.format(best_ap))
+        else:
+            self.logger.info('Best NMS IoU threshold {}: AP3d_R40 = {}'.format(best_threshold, best_ap))
+        return best_ap

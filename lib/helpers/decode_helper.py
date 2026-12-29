@@ -136,6 +136,58 @@ def extract_dets_from_outputs(outputs, K=50, topk=50):
     return detections
 
 
+############### 3D NMS (added for duplicate-box suppression) ############
+
+
+def _pred_to_box7(pred):
+    # Decoded pred layout: [cls, alpha, x1, y1, x2, y2, h, w, l, x, y, z, ry, score]
+    # Evaluator box format:  [x, y, z, h, w, l, ry].  Dimensions are clamped
+    # to a sane minimum so a degenerate prediction cannot poison the IoU.
+    return [pred[9], pred[10], pred[11],
+            max(float(pred[6]), 0.05), max(float(pred[7]), 0.05), max(float(pred[8]), 0.05),
+            pred[12]]
+
+
+def nms_3d(preds, iou_threshold):
+    """Greedy 3D NMS for one image's decoded predictions.
+
+    Suppression is per class, highest score first.  Overlap uses the repo
+    evaluator's rotated 3D IoU (the same overlap the AP metric uses), so a
+    lower-scored box is removed only when its real 3D IoU with a kept box
+    is strictly greater than iou_threshold.
+    """
+    if len(preds) == 0:
+        return []
+
+    # Import here: resolve the evaluator IoU lazily, only when NMS runs.
+    from lib.models.monodgp.iou3d import compute_iou3d_matrix
+
+    keep_idx = []
+    for cls in sorted(set(int(p[0]) for p in preds)):
+        idxs = [i for i, p in enumerate(preds) if int(p[0]) == cls]
+        idxs.sort(key=lambda i: preds[i][-1], reverse=True)
+        boxes7 = np.asarray([_pred_to_box7(preds[i]) for i in idxs], dtype=np.float32)
+
+        kept = []
+        remaining = list(range(len(idxs)))
+        while remaining:
+            cur = remaining.pop(0)
+            kept.append(cur)
+            if not remaining:
+                break
+            iou = compute_iou3d_matrix(boxes7[cur:cur + 1], boxes7[remaining])[0]
+            remaining = [r for r, v in zip(remaining, iou) if v <= iou_threshold]
+        keep_idx.extend(idxs[k] for k in kept)
+
+    keep_idx.sort()
+    return [preds[i] for i in keep_idx]
+
+
+def apply_nms(results, iou_threshold):
+    """Apply nms_3d to every image in a decode_detections results dict."""
+    return {img_id: nms_3d(preds, iou_threshold) for img_id, preds in results.items()}
+
+
 ############### auxiliary function ############
 
 
