@@ -10,7 +10,6 @@ from utils.misc import (NestedTensor, nested_tensor_from_tensor_list,
                             is_dist_avail_and_initialized, inverse_sigmoid)
 
 from .backbone import build_backbone
-from .iou3d import compute_iou3d_for_pairs
 from .matcher import build_matcher, expand_indices_with_duplicates
 from .det2d_transformer import build_det2d_transformer
 from .det3d_transformer import build_det3d_transformer
@@ -65,8 +64,6 @@ class MonoDGP(nn.Module):
         self.dim_embed_3d = MLP(hidden_dim, hidden_dim, 3, 2)
         self.angle_embed = MLP(hidden_dim, hidden_dim, 24, 2)
         self.depth_embed = MLP(hidden_dim, hidden_dim, 2, 2)  # depth and deviation
-        self.iou_embed = MLP(hidden_dim, hidden_dim, 1, 2)  # IoU logit, same style as depth/dim heads
-        nn.init.constant_(self.iou_embed.layers[-1].bias.data, -2.0)
 
         if init_box == True:
             nn.init.constant_(self.bbox_embed.layers[-1].weight.data, 0)
@@ -117,7 +114,6 @@ class MonoDGP(nn.Module):
             self.dim_embed_3d = _get_clones(self.dim_embed_3d, num_pred)
             self.angle_embed = _get_clones(self.angle_embed, num_pred)
             self.depth_embed = _get_clones(self.depth_embed, num_pred)
-            self.iou_embed = _get_clones(self.iou_embed, num_pred)
         else:
             nn.init.constant_(self.bbox_embed.layers[-1].bias.data[2:], -2.0)
             self.class_embed = nn.ModuleList([self.class_embed for _ in range(num_pred)])
@@ -125,7 +121,6 @@ class MonoDGP(nn.Module):
             self.dim_embed_3d = nn.ModuleList([self.dim_embed_3d for _ in range(num_pred)])
             self.angle_embed = nn.ModuleList([self.angle_embed for _ in range(num_pred)])
             self.depth_embed = nn.ModuleList([self.depth_embed for _ in range(num_pred)])
-            self.iou_embed = nn.ModuleList([self.iou_embed for _ in range(num_pred)])
             self.depthaware_transformer.decoder.bbox_embed = None
 
 
@@ -229,7 +224,6 @@ class MonoDGP(nn.Module):
         outputs_3d_dims = []       
         outputs_depths = []
         outputs_angles = []
-        outputs_ious = []
 
         for lvl in range(hs.shape[0]):
             if lvl == 0:
@@ -285,16 +279,11 @@ class MonoDGP(nn.Module):
             outputs_angle = self.angle_embed[lvl](hs[lvl])
             outputs_angles.append(outputs_angle)
 
-            # IoU logit for this decoder level: [batch, queries]
-            outputs_iou = self.iou_embed[lvl](hs[lvl]).squeeze(-1)
-            outputs_ious.append(outputs_iou)
-
         outputs_coord = torch.stack(outputs_coords)
         outputs_class = torch.stack(outputs_classes)
         outputs_3d_dim = torch.stack(outputs_3d_dims)
         outputs_depth = torch.stack(outputs_depths) 
         outputs_angle = torch.stack(outputs_angles)
-        outputs_iou = torch.stack(outputs_ious)
   
         out = dict()
         out['pred_logits'] = outputs_class[-1]
@@ -302,7 +291,6 @@ class MonoDGP(nn.Module):
         out['pred_3d_dim'] = outputs_3d_dim[-1]
         out['pred_depth'] = outputs_depth[-1]
         out['pred_angle'] = outputs_angle[-1]
-        out['pred_iou'] = outputs_iou[-1]  # logit, [batch, queries]
         out['pred_depth_map_logits'] = pred_depth_map_logits
         out['pred_region_prob'] = region_probs
 
@@ -310,19 +298,19 @@ class MonoDGP(nn.Module):
         
         if self.aux_loss:
             out['aux_outputs'] = self._set_aux_loss(
-                outputs_class, outputs_coord, outputs_3d_dim, outputs_angle, outputs_depth, outputs_iou) 
+                outputs_class, outputs_coord, outputs_3d_dim, outputs_angle, outputs_depth)
         
         return out
 
     @torch.jit.unused
-    def _set_aux_loss(self, outputs_class, outputs_coord, outputs_3d_dim, outputs_angle, outputs_depth, outputs_iou):
+    def _set_aux_loss(self, outputs_class, outputs_coord, outputs_3d_dim, outputs_angle, outputs_depth):
         # this is a workaround to make torchscript happy, as torchscript
         # doesn't support dictionary with non-homogeneous values, such
         # as a dict having both a Tensor and a list.
-        return [{'pred_logits': a, 'pred_boxes': b, 
-                 'pred_3d_dim': c, 'pred_angle': d, 'pred_depth': e, 'pred_iou': f}
-                for a, b, c, d, e, f in zip(outputs_class[:-1], outputs_coord[:-1],
-                                         outputs_3d_dim[:-1], outputs_angle[:-1], outputs_depth[:-1], outputs_iou[:-1])]
+        return [{'pred_logits': a, 'pred_boxes': b,
+                 'pred_3d_dim': c, 'pred_angle': d, 'pred_depth': e}
+                for a, b, c, d, e in zip(outputs_class[:-1], outputs_coord[:-1],
+                                         outputs_3d_dim[:-1], outputs_angle[:-1], outputs_depth[:-1])]
     
     @torch.jit.unused
     def _set_inter_loss(self, outputs_class, outputs_coord):
@@ -507,27 +495,6 @@ class SetCriterion(nn.Module):
         losses['loss_angle'] = angle_loss.sum() / num_boxes 
         return losses
 
-    def loss_ious(self, outputs, targets, indices, num_boxes):
-        # IoU quality is supervised only on matched positives, like the
-        # box/depth/dim/angle heads. Unmatched queries already receive the
-        # background classification loss in loss_labels.
-        if 'pred_iou' not in outputs:
-            device = next(iter(outputs.values())).device
-            return {'loss_iou': torch.zeros((), device=device)}
-
-        idx = self._get_src_permutation_idx(indices)
-        if idx[0].numel() == 0:
-            device = outputs['pred_iou'].device
-            return {'loss_iou': torch.zeros((), device=device)}
-
-        src_iou = outputs['pred_iou'][idx].reshape(-1)
-        target_iou = compute_iou3d_for_pairs(outputs, targets, indices, device=src_iou.device)
-        iou_loss = F.binary_cross_entropy_with_logits(
-            src_iou.float(), target_iou.float(), reduction='none')
-        losses = {}
-        losses['loss_iou'] = iou_loss.sum() / num_boxes
-        return losses
-
     def loss_depth_map(self, outputs, targets, indices, num_boxes):
         depth_map_logits = outputs['pred_depth_map_logits']
 
@@ -584,7 +551,6 @@ class SetCriterion(nn.Module):
             'depths': self.loss_depths,
             'dims': self.loss_dims,
             'angles': self.loss_angles,
-            'ious': self.loss_ious,
             'center': self.loss_3dcenter,
             'depth_map': self.loss_depth_map,
             'region': self.loss_region,
@@ -672,8 +638,7 @@ def apply_freeze_policy(model):
     default here (every parameter starts frozen); level_embed and
     reference_points stay frozen automatically because they belong to
     det2d_transformer itself, not to its decoder.
-    Trainable: both decoders (det2d + det3d) and all prediction heads,
-    including the new iou_embed quality head.
+    Trainable: both decoders (det2d + det3d) and all prediction heads.
     Returns (num_trainable_params, num_total_params).
     """
     frozen_modules = [
@@ -692,7 +657,6 @@ def apply_freeze_policy(model):
         model.dim_embed_3d,
         model.angle_embed,
         model.depth_embed,
-        model.iou_embed,
     ]
 
     for param in model.parameters():
@@ -747,7 +711,6 @@ def build(cfg):
     weight_dict['loss_center'] = cfg['3dcenter_loss_coef']
     weight_dict['loss_depth_map'] = cfg['depth_map_loss_coef']
     weight_dict['loss_region'] = cfg['region_loss_coef']
-    weight_dict['loss_iou'] = cfg.get('iou_loss_coef', 1.0)
     
     if cfg['aux_loss']:
         aux_weight_dict = {}
@@ -764,7 +727,7 @@ def build(cfg):
     weight_dict.update(inter_weight_dict)
         
     inter_losses = ['labels', 'boxes', 'center']
-    losses = ['labels', 'boxes', 'cardinality', 'depths', 'dims', 'angles', 'ious', 'center', 'depth_map', 'region']
+    losses = ['labels', 'boxes', 'cardinality', 'depths', 'dims', 'angles', 'center', 'depth_map', 'region']
 
     criterion = SetCriterion(
         cfg['num_classes'],

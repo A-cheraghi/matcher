@@ -80,12 +80,11 @@ model:
   depth_loss_coef: 1
   depth_map_loss_coef: 1
   region_loss_coef: 1
-  iou_loss_coef: 1
 
   # Fine-tune from the base checkpoint: freeze backbone / input_proj /
   # region_head / depth_predictor / 2D encoder / level_embed /
-  # reference_points / query_embed; train only both decoders and all heads
-  # (including the new IoU head). Set to false to train everything.
+  # reference_points / query_embed; train only both decoders and all heads.
+  # Set to false to train everything.
   freeze_for_finetune: true
 
   # Matcher
@@ -105,7 +104,7 @@ model:
 optimizer:
   type: 'adamw'
   # lr: 0.0002
-  lr: 0.00005 
+  lr: 0.000025
   weight_decay: 0.0001
 
 
@@ -114,16 +113,16 @@ lr_scheduler:
   warmup: False  # 5 epoches, cosine warmup, init_lir=0.00001 in default
   decay_rate: 0.5
   # decay_list: [85, 125, 165, 205]
-  decay_list: [20, 30, 40]
+  decay_list: [10, 20, 30]
 
 
 trainer:
   # max_epoch: 250
-  max_epoch: 50
+  max_epoch: 40
   gpu_ids: '1'
   save_frequency: 1  # checkpoint save interval (in epoch)
-  resume_model: True
-  # pretrain_model: outputs/monodgp/checkpoint_best.pth
+  #resume_model: True
+  pretrain_model: outputs/monodgp/checkpoint_best.pth
   save_path: '../drive/MyDrive/outputs'
   save_all: False  # False for only savng the best and latest ckpts
   use_dn: False
@@ -136,8 +135,7 @@ tester:
   type: *dataset_type
   mode: single  # 'single' or 'all'; 'all' to evaluate all ckpts in the folder
   checkpoint: 195  # the start ckpt epoch for 'all'
-  threshold: 0.2  # confidence filter (on class probability, both score modes)
-  score_mode: product  # 'base' = class x depth sigma (original repo score); 'product' = class x depth sigma x predicted IoU; 'iou_only' = predicted IoU alone
+  threshold: 0.2  # confidence filter (on class probability; final score is class x depth sigma)
   # 3D NMS on decoded boxes, using the same rotated IoU3D as the AP metric.
   # 'single': fixed nms_iou_threshold. 'sweep': try every threshold in
   # nms_sweep_thresholds and keep the best-AP one (best-checkpoint saving

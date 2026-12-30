@@ -43,8 +43,8 @@ def load_checkpoint(model, optimizer, filename, map_location, logger=None):
         best_result = checkpoint.get('best_result', 0.0)
         best_epoch = checkpoint.get('best_epoch', 0.0)
         if model is not None and checkpoint['model_state'] is not None:
-            # strict=False allows loading a base checkpoint into a model with
-            # the additional IoU head; missing iou_embed keys stay random-init.
+            # strict=False tolerates older checkpoints with extra keys (for
+            # example a removed IoU head) and reports them in the log.
             incompatible = model.load_state_dict(checkpoint['model_state'], strict=False)
             if logger is not None and (incompatible.missing_keys or incompatible.unexpected_keys):
                 logger.info("Checkpoint load missing keys: {}".format(incompatible.missing_keys))

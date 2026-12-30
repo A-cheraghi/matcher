@@ -108,8 +108,7 @@ class Tester(object):
                 info=info,
                 calibs=calibs,
                 cls_mean_size=cls_mean_size,
-                threshold=self.cfg.get('threshold', 0.2),
-                score_mode=self.cfg.get('score_mode', 'product'))
+                threshold=self.cfg.get('threshold', 0.2))
 
             results.update(dets)
             progress_bar.update()
