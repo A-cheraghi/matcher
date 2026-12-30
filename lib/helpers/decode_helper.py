@@ -49,21 +49,24 @@ def decode_detections(dets, info, calibs, cls_mean_size, threshold, score_mode='
 
 
             # Final score depends on score_mode:
+            #   base:     class prob x depth sigma (original repo score)
             #   product:  class prob x depth sigma x predicted IoU quality
             #   iou_only: predicted IoU quality alone
-            # The class-probability threshold filter above applies in both
+            # The class-probability threshold filter above applies in all
             # modes (it only gates which candidates are kept at all).
             # Column 36 is depth sigma, column 37 is predicted IoU quality
             # (present when the outputs come from a model with the IoU head).
             if score_mode == 'iou_only':
                 score = dets[i, j, 37] if dets.shape[2] > 37 else score * dets[i, j, 36]
+            elif score_mode == 'base':
+                score = score * dets[i, j, 36]
             elif score_mode == 'product':
                 score = score * dets[i, j, 36]
                 if dets.shape[2] > 37:
                     score = score * dets[i, j, 37]
             else:
                 raise ValueError(
-                    "Unknown score_mode '{}' (expected 'product' or 'iou_only')".format(score_mode))
+                    "Unknown score_mode '{}' (expected 'base', 'product' or 'iou_only')".format(score_mode))
             preds.append([cls_id, alpha] + bbox + dimensions.tolist() + locations.tolist() + [ry, score])
         results[info['img_id'][i]] = preds
     return results

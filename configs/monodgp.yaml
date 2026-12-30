@@ -137,7 +137,7 @@ tester:
   mode: single  # 'single' or 'all'; 'all' to evaluate all ckpts in the folder
   checkpoint: 195  # the start ckpt epoch for 'all'
   threshold: 0.2  # confidence filter (on class probability, both score modes)
-  score_mode: product  # 'product' = class x depth sigma x predicted IoU; 'iou_only' = predicted IoU alone
+  score_mode: product  # 'base' = class x depth sigma (original repo score); 'product' = class x depth sigma x predicted IoU; 'iou_only' = predicted IoU alone
   # 3D NMS on decoded boxes, using the same rotated IoU3D as the AP metric.
   # 'single': fixed nms_iou_threshold. 'sweep': try every threshold in
   # nms_sweep_thresholds and keep the best-AP one (best-checkpoint saving
