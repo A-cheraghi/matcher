@@ -5,7 +5,8 @@ from lib.datasets.utils import class2angle
 from utils import box_ops
 
 
-def decode_detections(dets, info, calibs, cls_mean_size, threshold):
+def decode_detections(dets, info, calibs, cls_mean_size, threshold, iou_threshold=0.25,
+                      score_mode='sigma_iou'):
     '''
     NOTE: THIS IS A NUMPY FUNCTION
     input: dets, numpy array, shape in [batch x max_dets x dim]
@@ -13,6 +14,25 @@ def decode_detections(dets, info, calibs, cls_mean_size, threshold):
     input: calibs, corresponding calibs for the input batch
     output:
     '''
+    # Detections carry an extra predicted-IoU column after sigma when the
+    # IoU quality head is present (38 columns instead of the legacy 37).
+    has_iou = dets.shape[2] >= 38
+    # Final-score formula, selectable from the tester config:
+    #   sigma_iou       -> sigma x pred_iou                 (default)
+    #   iou             -> pred_iou
+    #   sigma           -> sigma
+    #   class           -> class probability
+    #   class_sigma     -> class x sigma                    (original repo)
+    #   class_iou       -> class x pred_iou
+    #   product         -> class x sigma x pred_iou
+    # Modes that need pred_iou fall back to class_sigma on legacy
+    # detections without an IoU column.
+    mode = str(score_mode or 'sigma_iou').lower()
+    if mode == 'base':
+        mode = 'class_sigma'
+    elif mode == 'class_sigma_iou':
+        mode = 'product'
+    uses_iou = mode in ('sigma_iou', 'iou', 'class_iou', 'product')
     results = {}
     for i in range(dets.shape[0]):  # batch
         preds = []
@@ -20,6 +40,9 @@ def decode_detections(dets, info, calibs, cls_mean_size, threshold):
             cls_id = int(dets[i, j, 0])
             score = dets[i, j, 1]
             if score < threshold:
+                continue
+            pred_iou = float(dets[i, j, -1]) if has_iou else None
+            if uses_iou and has_iou and pred_iou < iou_threshold:
                 continue
 
             # 2d bboxs decoding
@@ -48,10 +71,26 @@ def decode_detections(dets, info, calibs, cls_mean_size, threshold):
             ry = calibs[i].alpha2ry(alpha, x)
 
 
-            # Original repo score: class probability x depth sigma.
-            # The last column of dets is sigma = exp(-depth log-variance);
-            # the class-probability threshold filter above already applied.
-            score = score * dets[i, j, -1]
+            # Final score from the selected mode (see tester.score_mode).
+            # The class probability above is always used as the
+            # identity/existence gate (and to choose the label); whether it
+            # also ranks boxes depends on the selected mode.
+            sigma = float(dets[i, j, -2] if has_iou else dets[i, j, -1])
+            class_score = float(score)
+            if mode == 'sigma_iou' and has_iou:
+                score = sigma * pred_iou
+            elif mode == 'iou' and has_iou:
+                score = pred_iou
+            elif mode == 'sigma':
+                score = sigma
+            elif mode == 'class':
+                score = class_score
+            elif mode == 'class_iou' and has_iou:
+                score = class_score * pred_iou
+            elif mode == 'product' and has_iou:
+                score = class_score * sigma * pred_iou
+            else:  # class_sigma (original repo score) and fallbacks
+                score = class_score * sigma
             preds.append([cls_id, alpha] + bbox + dimensions.tolist() + locations.tolist() + [ry, score])
         results[info['img_id'][i]] = preds
     return results
@@ -90,6 +129,11 @@ def extract_dets_from_outputs(outputs, K=50, topk=50):
     heading = torch.gather(heading, 1, topk_boxes.repeat(1, 1, 24))
     depth = torch.gather(depth, 1, topk_boxes)
     sigma = torch.gather(sigma, 1, topk_boxes)
+    if 'pred_iou' in outputs:
+        pred_iou = outputs['pred_iou'].float().sigmoid()
+        pred_iou = torch.gather(pred_iou, 1, topk_boxes)
+    else:
+        pred_iou = None
     size_3d = torch.gather(size_3d, 1, topk_boxes.repeat(1, 1, 3))
 
     corner_2d = box_ops.box_cxcylrtb_to_xyxy(boxes)
@@ -109,8 +153,12 @@ def extract_dets_from_outputs(outputs, K=50, topk=50):
     ys3d = ys3d.view(batch, -1, 1)
 
     # Column layout: 0 label, 1 class score, 2-3 center2d, 4-5 size2d,
-    # 6 depth, 7-30 heading, 31-33 size3d, 34-35 center3d, 36 sigma
-    detections = torch.cat([labels, scores, xs2d, ys2d, size_2d, depth, heading, size_3d, xs3d, ys3d, sigma], dim=2)
+    # 6 depth, 7-30 heading, 31-33 size3d, 34-35 center3d, 36 sigma,
+    # 37 predicted IoU quality (only when the IoU head is present)
+    parts = [labels, scores, xs2d, ys2d, size_2d, depth, heading, size_3d, xs3d, ys3d, sigma]
+    if pred_iou is not None:
+        parts.append(pred_iou)
+    detections = torch.cat(parts, dim=2)
 
     return detections
 

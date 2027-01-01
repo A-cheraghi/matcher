@@ -78,6 +78,7 @@ model:
   dim_loss_coef: 1
   angle_loss_coef: 1
   depth_loss_coef: 1
+  iou_loss_coef: 2.0
   depth_map_loss_coef: 1
   region_loss_coef: 1
 
@@ -121,8 +122,8 @@ trainer:
   max_epoch: 40
   gpu_ids: '1'
   save_frequency: 1  # checkpoint save interval (in epoch)
-  resume_model: True
-  # pretrain_model: outputs/monodgp/checkpoint_best.pth
+  #resume_model: True
+  pretrain_model: outputs/monodgp/checkpoint_best.pth
   save_path: '../drive/MyDrive/outputs'
   save_all: False  # False for only savng the best and latest ckpts
   use_dn: False
@@ -135,7 +136,9 @@ tester:
   type: *dataset_type
   mode: single  # 'single' or 'all'; 'all' to evaluate all ckpts in the folder
   checkpoint: 195  # the start ckpt epoch for 'all'
-  threshold: 0.2  # confidence filter (on class probability; final score is class x depth sigma)
+  threshold: 0.2  # existence/label gate on class probability; final score is depth sigma x predicted IoU
+  iou_threshold: 0.25  # quality gate on predicted IoU (second filter, after the class gate)
+  score_mode: sigma_iou  # final score: sigma_iou | iou | sigma | class | class_sigma | class_iou | product
   # 3D NMS on decoded boxes, using the same rotated IoU3D as the AP metric.
   # 'single': fixed nms_iou_threshold. 'sweep': try every threshold in
   # nms_sweep_thresholds and keep the best-AP one (best-checkpoint saving

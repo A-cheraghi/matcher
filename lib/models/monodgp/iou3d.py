@@ -155,6 +155,71 @@ def compute_iou3d_matrix(gt_boxes7, pred_boxes7):
     return np.nan_to_num(overlap.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
 
 
+def compute_iou3d_targets(outputs, targets, indices, device=None):
+    """Return per-query IoU3D targets [B, Q] for the IoU quality head.
+
+    For a matched query the target is the IoU with its assigned GT (the
+    Hungarian winner or a rescued duplicate).  For an unmatched query the
+    target is its maximum IoU over all GT boxes in the image (0 for pure
+    background), so two geometrically identical boxes receive the same
+    quality target regardless of the assignment outcome.  Values are
+    detached teacher targets.
+    """
+    if device is None:
+        device = outputs['pred_boxes'].device
+
+    batch_size, num_queries = outputs['pred_boxes'].shape[0], outputs['pred_boxes'].shape[1]
+    num_classes = outputs['pred_logits'].shape[-1]
+    all_targets = torch.zeros((batch_size, num_queries), dtype=torch.float32, device=device)
+
+    with torch.no_grad():
+        for batch_idx, target in enumerate(targets):
+            if len(target.get('labels', [])) == 0:
+                continue
+
+            if 'img_size' in target:
+                img_size = target['img_size']
+            else:
+                img_size = torch.tensor([1280.0, 384.0], device=device)
+
+            if 'cls_mean_size' in target:
+                cls_mean_size = target['cls_mean_size']
+            else:
+                cls_mean_size = torch.zeros((num_classes, 3), device=device)
+
+            one_outputs = {
+                'pred_boxes': outputs['pred_boxes'][batch_idx],
+                'pred_depth': outputs['pred_depth'][batch_idx],
+                'pred_3d_dim': outputs['pred_3d_dim'][batch_idx],
+                'pred_angle': outputs['pred_angle'][batch_idx],
+                'pred_logits': outputs['pred_logits'][batch_idx],
+            }
+            gt_boxes = build_gt_boxes3d(target, img_size, cls_mean_size)
+            pred_boxes = build_pred_boxes3d(
+                one_outputs,
+                img_size,
+                target['calibs'][0],
+                cls_mean_size,
+            )
+            iou_matrix = compute_iou3d_matrix(gt_boxes, pred_boxes)  # [G, Q]
+            if iou_matrix.size == 0:
+                continue
+
+            query_target = iou_matrix.max(axis=0)  # [Q], best overlap anywhere
+
+            # Matched queries use the IoU with their assigned GT instead.
+            src_idx, tgt_idx = indices[batch_idx]
+            if len(src_idx) > 0:
+                src_cpu = src_idx.detach().cpu().numpy().astype(int)
+                tgt_cpu = tgt_idx.detach().cpu().numpy().astype(int)
+                query_target[src_cpu] = iou_matrix[tgt_cpu, src_cpu]
+
+            all_targets[batch_idx] = torch.as_tensor(
+                query_target, dtype=torch.float32, device=device)
+
+    return all_targets.clamp(min=0.0, max=1.0)
+
+
 def compute_iou3d_for_pairs(outputs, targets, indices, device=None):
     """Compute detached IoU3D targets for matched (query, GT) pairs.
 

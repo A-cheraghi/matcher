@@ -108,7 +108,9 @@ class Tester(object):
                 info=info,
                 calibs=calibs,
                 cls_mean_size=cls_mean_size,
-                threshold=self.cfg.get('threshold', 0.2))
+                threshold=self.cfg.get('threshold', 0.2),
+                iou_threshold=float(self.cfg.get('iou_threshold', 0.25)),
+                score_mode=str(self.cfg.get('score_mode', 'sigma_iou')))
 
             results.update(dets)
             progress_bar.update()
