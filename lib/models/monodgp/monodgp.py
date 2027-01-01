@@ -415,8 +415,8 @@ class SetCriterion(nn.Module):
         The target is the detached real IoU3D of the predicted box: with its
         assigned GT for matched queries (winner or rescued duplicate), and
         its maximum IoU over all GT boxes for unmatched queries (0 for pure
-        background).  A weighted BCE keeps the many background queries from
-        drowning out the few aligned positives.
+        background).  Positive and background terms are averaged separately
+        so the many background queries cannot drown out the aligned ones.
         """
         assert 'pred_iou' in outputs
         src_iou_logits = outputs['pred_iou'].squeeze(-1)
@@ -426,8 +426,21 @@ class SetCriterion(nn.Module):
 
         bce = F.binary_cross_entropy_with_logits(
             src_iou_logits, iou_targets, reduction='none')
-        weights = 1.0 + 4.0 * iou_targets
-        loss_iou = (bce * weights).sum() / weights.sum().clamp(min=1.0)
+
+        # Balance positives and background separately: most queries are
+        # background, so a plain mean over all queries would reward the
+        # collapsed solution "always predict IoU ~ 0".  Averaging the
+        # positive term and the background term keeps aligned boxes visible
+        # to the optimizer; within the positive term, higher-IoU boxes get
+        # a larger weight.
+        pos_mask = iou_targets > 0.01
+        terms = []
+        if pos_mask.any():
+            pos_weights = 1.0 + 4.0 * iou_targets[pos_mask]
+            terms.append((bce[pos_mask] * pos_weights).sum() / pos_weights.sum().clamp(min=1.0))
+        if (~pos_mask).any():
+            terms.append(bce[~pos_mask].mean())
+        loss_iou = torch.stack(terms).mean()
         return {'loss_iou': loss_iou}
 
     @torch.no_grad()

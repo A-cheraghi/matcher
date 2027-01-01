@@ -32,7 +32,7 @@ def decode_detections(dets, info, calibs, cls_mean_size, threshold, iou_threshol
         mode = 'class_sigma'
     elif mode == 'class_sigma_iou':
         mode = 'product'
-    uses_iou = mode in ('sigma_iou', 'iou', 'class_iou', 'product')
+    # score_mode changes ranking only; the two-gate filter below is fixed.
     results = {}
     for i in range(dets.shape[0]):  # batch
         preds = []
@@ -42,7 +42,11 @@ def decode_detections(dets, info, calibs, cls_mean_size, threshold, iou_threshol
             if score < threshold:
                 continue
             pred_iou = float(dets[i, j, -1]) if has_iou else None
-            if uses_iou and has_iou and pred_iou < iou_threshold:
+            # Fixed two-gate filter, independent of score_mode: the class
+            # gate above decides which label a box may carry, and this
+            # quality gate removes boxes the IoU head scores as misaligned.
+            # score_mode only changes how surviving boxes are ranked.
+            if has_iou and pred_iou < iou_threshold:
                 continue
 
             # 2d bboxs decoding
